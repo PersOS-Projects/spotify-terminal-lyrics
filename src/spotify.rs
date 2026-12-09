@@ -344,19 +344,31 @@ fn respond(stream: &mut std::net::TcpStream, status: u16, title: &str, message: 
     let _ = stream.write_all(response.as_bytes());
 }
 
-fn open_browser(url: &str) {
+/// The program and arguments that open `url` in the default browser.
+///
+/// The URL is always a single argument: passing it through a shell splits the
+/// query string at `&`, which is what broke the Windows login.
+fn browser_command(url: &str) -> (&'static str, Vec<String>) {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        (
+            "rundll32",
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()],
+        )
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        ("open", vec![url.to_string()])
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        ("xdg-open", vec![url.to_string()])
     }
+}
+
+fn open_browser(url: &str) {
+    let (program, args) = browser_command(url);
+    let _ = Command::new(program).args(args).spawn();
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -487,6 +499,17 @@ mod tests {
             ("127.0.0.1:8888".to_string(), "/callback".to_string())
         );
         assert!(split_redirect("not-a-url").is_err());
+    }
+
+    #[test]
+    fn opens_the_browser_with_the_whole_url() {
+        // A `&` in the query must reach the browser intact; going through a
+        // shell (cmd /C start) used to split it and drop client_id.
+        let url = authorize_url("abc", "http://127.0.0.1:8888/callback", "s", "c");
+        assert!(url.contains('&'));
+        let (program, args) = browser_command(&url);
+        assert_eq!(args.last().map(String::as_str), Some(url.as_str()));
+        assert!(!program.contains("cmd"), "no shell: {program}");
     }
 
     #[test]
