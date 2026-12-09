@@ -38,6 +38,8 @@ Run "stl <command> -h" for the options of each command.
 `
 
 func main() {
+	ignoreSIGPIPE()
+
 	args := os.Args[1:]
 	cmd := "watch"
 	if len(args) > 0 {
