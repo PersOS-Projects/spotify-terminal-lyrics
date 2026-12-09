@@ -31,6 +31,7 @@ Usage:
   stl login               Authorize stl with Spotify (opens your browser).
   stl logout              Forget the saved Spotify token.
   stl set-client-id ID    Save your Spotify app client ID.
+  stl doctor              Show settings, token, proxy and what the API returns.
   stl version             Print the version.
   stl help                Show this help.
 
@@ -81,6 +82,7 @@ fn run(cmd: &str, args: &[String], cancel: Arc<AtomicBool>) -> Result<ExitCode, 
             Ok(ExitCode::SUCCESS)
         }
         "set-client-id" => run_set_client_id(args),
+        "doctor" => live::doctor().map(|()| ExitCode::SUCCESS),
         "version" | "--version" | "-v" => print(&format!("stl {VERSION}\n")),
         "help" | "--help" | "-h" => print(&usage()),
         other => {

@@ -234,6 +234,11 @@ impl Client {
         }
     }
 
+    /// GETs one API path, for diagnostics; `None` on 204.
+    pub fn api(&mut self, path: &str) -> Result<Option<String>, String> {
+        self.api_get(path)
+    }
+
     fn api_get(&mut self, path: &str) -> Result<Option<String>, String> {
         let token = self.access_token()?;
         let mut status = 0;

@@ -22,24 +22,40 @@ pub fn direct_agent(timeout_secs: u64) -> ureq::Agent {
 /// The proxy from `HTTPS_PROXY`/`ALL_PROXY` (and lowercase variants) or, on
 /// Windows, from the system proxy settings that VPN and proxy apps fill in.
 fn proxy_from_env() -> Option<ureq::Proxy> {
+    proxy_url().and_then(|(_, url)| ureq::Proxy::new(&url).ok())
+}
+
+/// The proxy in use and where it came from, with credentials masked.
+pub fn proxy_in_use() -> Option<(String, String)> {
+    proxy_url().map(|(source, url)| (source.to_string(), mask_proxy(&url)))
+}
+
+fn proxy_url() -> Option<(&'static str, String)> {
     for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(value) = std::env::var(key) {
             let value = value.trim();
             if value.is_empty() {
                 continue;
             }
-            if let Ok(proxy) = ureq::Proxy::new(value) {
-                return Some(proxy);
-            }
+            return Some((key, value.to_string()));
         }
     }
     #[cfg(windows)]
     if let Some(server) = system_proxy() {
-        if let Ok(proxy) = ureq::Proxy::new(&server) {
-            return Some(proxy);
-        }
+        return Some(("Windows system proxy", server));
     }
     None
+}
+
+/// Hides `user:password@` in a proxy URL before it is printed.
+pub fn mask_proxy(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    match rest.split_once('@') {
+        Some((_, host)) => format!("{scheme}://{host}"),
+        None => url.to_string(),
+    }
 }
 
 /// The proxy configured in Windows' Internet Settings.
@@ -232,6 +248,16 @@ mod tests {
         assert!(is_loopback("http://localhost:3000"));
         assert!(is_loopback("http://[::1]:80"));
         assert!(!is_loopback("https://api.spotify.com/v1"));
+    }
+
+    #[test]
+    fn masks_proxy_credentials() {
+        assert_eq!(
+            mask_proxy("http://user:secret@127.0.0.1:7890"),
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(mask_proxy("http://127.0.0.1:7890"), "http://127.0.0.1:7890");
+        assert_eq!(mask_proxy("127.0.0.1:7890"), "127.0.0.1:7890");
     }
 
     #[test]

@@ -149,6 +149,8 @@ token. Set `STL_CONFIG_DIR` to use another directory.
 - **"could not listen on 127.0.0.1:8888"** — something else is using the port;
   log in with another one, e.g. `stl login -redirect-uri http://127.0.0.1:8899/callback`,
   after adding it to your Spotify app.
+- **Something else** — run `stl doctor`: it prints your settings, the proxy in
+  use, the token state and exactly what Spotify answers.
 - **"spotify: request to … failed: Connection Failed"** — Spotify is blocked or
   unreachable on your network. `stl` uses `HTTPS_PROXY`/`ALL_PROXY` and, on
   Windows, the system proxy from Settings → Network & Internet → Proxy, so a

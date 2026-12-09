@@ -1,6 +1,6 @@
 //! The live lyrics view drawn in the terminal.
 
-use crate::lyrics::lrc::{format_clock, Line};
+use crate::lyrics::lrc::{format_clock, wrap, Line};
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -56,9 +56,12 @@ pub fn render(f: &Frame) -> String {
 
     let mut body_height = height.saturating_sub(3);
     if !f.note.is_empty() {
-        styled(&mut out, f.color, GRAY, &clip(&format!(" {}", f.note), width));
-        out.push_str("\r\n");
-        body_height = body_height.saturating_sub(1);
+        // Errors can be long; show up to two wrapped lines of them.
+        for line in wrap(&f.note, width).into_iter().take(2) {
+            styled(&mut out, f.color, GRAY, &line);
+            out.push_str("\r\n");
+            body_height = body_height.saturating_sub(1);
+        }
     }
     out.push_str("\r\n");
     body_height = body_height.saturating_sub(1);
@@ -242,5 +245,15 @@ mod tests {
         assert!(render(&noted).contains("spotify: boom"));
         // The note already explains the failure; no "no lyrics" claim.
         assert!(!render(&noted).contains("No lyrics found"));
+
+        // A long error wraps onto a second line instead of being cut off.
+        let long = Frame {
+            note: "spotify: request to /me/player/currently-playing failed: Connection Failed: tcp connect error: connection refused very far away".into(),
+            width: 60,
+            ..Default::default()
+        };
+        let out = render(&long);
+        assert!(out.contains("failed:"), "first line missing: {out}");
+        assert!(out.contains("Connection Failed"), "second line missing: {out}");
     }
 }

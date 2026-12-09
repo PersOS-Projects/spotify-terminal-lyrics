@@ -1,6 +1,6 @@
 [package]
 name = "stl"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 description = "Live lyrics for the track playing on Spotify, in your terminal"
 license = "GPL-3.0-only"

@@ -210,6 +210,109 @@ pub fn display_progress(np: &NowPlaying, since: Option<Instant>) -> i64 {
     progress
 }
 
+/// Prints what stl sees: settings, token, proxy and the live API result.
+pub fn doctor() -> Result<(), Error> {
+    use crate::http;
+
+    let cfg = config::load();
+    println!("stl {}", env!("CARGO_PKG_VERSION"));
+    println!("config dir: {}", config::display_dir());
+    let id = resolve_client_id(&cfg, "");
+    if id.is_empty() {
+        println!("client id: MISSING — run `stl set-client-id YOUR_CLIENT_ID`");
+    } else {
+        println!("client id: set ({})", mask_secret(&id));
+    }
+    println!("redirect uri: {}", cfg.redirect_uri);
+    match http::proxy_in_use() {
+        Some((source, url)) => println!("proxy: {url} (from {source})"),
+        None => println!("proxy: none — connecting directly"),
+    }
+
+    let token = match config::load_token() {
+        Ok(token) => token,
+        Err(e) => {
+            println!("token: {e}");
+            return Ok(());
+        }
+    };
+    let minutes = (token.expires_at - now_unix()) / 60;
+    println!("token: saved, expires in {minutes}m, scope: {}", token.scope);
+    if id.is_empty() {
+        return Ok(());
+    }
+
+    let mut spotify = Client::new(id, cfg.redirect_uri.clone());
+    spotify.token = Some(token.clone());
+    match spotify.api("/me") {
+        Ok(Some(body)) => println!("spotify account: ok ({})", account_name(&body)),
+        Ok(None) => println!("spotify account: no content"),
+        Err(e) => println!("spotify account: FAILED — {e}"),
+    }
+
+    let lyrics = LyricsClient::new();
+    match spotify.currently_playing() {
+        Ok(Some(np)) => {
+            println!(
+                "now playing: {} — {} ({} / {}){}",
+                np.track.name,
+                np.track.artist_line(),
+                crate::lyrics::format_clock(np.progress_ms),
+                crate::lyrics::format_clock(np.duration_ms),
+                if np.playing { "" } else { " [paused]" }
+            );
+            match lyrics.fetch(
+                &np.track.primary_artist(),
+                &np.track.name,
+                &np.track.album,
+                np.duration_ms,
+            ) {
+                Ok(res) => println!(
+                    "lyrics: ok ({} synced lines, {} plain lines)",
+                    res.lines().len(),
+                    crate::lyrics::lrc::plain_lines(&res.plain).len()
+                ),
+                Err(e) => println!("lyrics: FAILED — {e}"),
+            }
+        }
+        Ok(None) => println!(
+            "now playing: nothing — is Spotify playing on a device signed in to this account?"
+        ),
+        Err(e) => println!("now playing: FAILED — {e}"),
+    }
+    Ok(())
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Shows the ends of a client ID without printing the whole thing.
+fn mask_secret(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 10 {
+        return "*".repeat(chars.len().max(1));
+    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+fn account_name(body: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    for key in ["display_name", "id", "email"] {
+        if let Some(name) = value.get(key).and_then(|v| v.as_str()) {
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    "unknown account".into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +338,17 @@ mod tests {
         assert_eq!(display_progress(&playing(60_000, 60_000, true), None), 60_000);
         let advanced = display_progress(&playing(59_990, 60_000, true), Some(now));
         assert!((59_990..=60_000).contains(&advanced), "advanced = {advanced}");
+    }
+
+    #[test]
+    fn masks_the_client_id_and_reads_the_account() {
+        assert_eq!(mask_secret("85adbb032c10438281ccf0ba5e4f17cc"), "85adbb…17cc");
+        assert_eq!(mask_secret("short"), "*****");
+        assert_eq!(
+            account_name(r#"{"display_name":"Reza","id":"abc","email":"r@x"}"#),
+            "Reza"
+        );
+        assert_eq!(account_name(r#"{"id":"abc"}"#), "abc");
     }
 
     #[test]
