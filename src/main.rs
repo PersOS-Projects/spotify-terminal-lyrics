@@ -1,22 +1,43 @@
-//! Command stl prints time-synced lyrics from LRCLIB in the terminal.
+//! Command stl shows the lyrics of the track playing on Spotify, live in the
+//! terminal, and can print lyrics for any track without logging in.
 
+mod config;
+mod http;
+mod live;
 mod lyrics;
+mod spotify;
+mod ui;
+
+#[cfg(test)]
+mod testserver;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use lyrics::{Client, Error};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const USAGE: &str = "\
+fn usage() -> String {
+    format!(
+        "stl {VERSION} — Spotify lyrics in your terminal
+
 Usage:
-  stl lyrics -a ARTIST -t TITLE   Print the lyrics of a track.
-  stl version                     Print the version.
-  stl help                        Show this help.
+  stl                     Live lyrics for the track playing on Spotify.
+  stl lyrics -t TITLE -a ARTIST
+                          Print lyrics for a track (no Spotify login needed).
+  stl login               Authorize stl with Spotify (opens your browser).
+  stl logout              Forget the saved Spotify token.
+  stl set-client-id ID    Save your Spotify app client ID.
+  stl version             Print the version.
+  stl help                Show this help.
 
 Run \"stl lyrics -h\" for the options of the lyrics command.
-";
+"
+    )
+}
 
 const LYRICS_USAGE: &str = "\
 Usage: stl lyrics -a ARTIST -t TITLE [-album ALBUM] [-duration 3:45] [-timestamps]
@@ -31,8 +52,16 @@ Flags:
 ";
 
 fn main() -> ExitCode {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let _ = ctrlc::set_handler(move || flag.store(true, std::sync::atomic::Ordering::SeqCst));
+
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    let (cmd, rest) = match args.split_first() {
+        Some((cmd, rest)) => (cmd.as_str(), rest),
+        None => ("watch", &args[..]),
+    };
+    match run(cmd, rest, cancel) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("stl: {err}");
@@ -41,17 +70,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, Error> {
-    let (cmd, rest) = match args.split_first() {
-        Some((cmd, rest)) => (cmd.as_str(), rest),
-        None => return print(USAGE),
-    };
+fn run(cmd: &str, args: &[String], cancel: Arc<AtomicBool>) -> Result<ExitCode, Error> {
     match cmd {
-        "lyrics" | "print" => run_lyrics(rest),
+        "watch" | "run" => live::run(cancel).map(|()| ExitCode::SUCCESS),
+        "lyrics" | "print" => run_lyrics(args),
+        "login" => run_login(args, cancel),
+        "logout" => {
+            config::clear_token().map_err(Error::Message)?;
+            println!("Saved token removed.");
+            Ok(ExitCode::SUCCESS)
+        }
+        "set-client-id" => run_set_client_id(args),
         "version" | "--version" | "-v" => print(&format!("stl {VERSION}\n")),
-        "help" | "--help" | "-h" => print(USAGE),
+        "help" | "--help" | "-h" => print(&usage()),
         other => {
-            eprintln!("stl: unknown command {other:?}\n\n{USAGE}");
+            eprintln!("stl: unknown command {other:?}\n\n{}", usage());
             Ok(ExitCode::from(2))
         }
     }
@@ -70,6 +103,89 @@ fn write_out(bytes: &[u8]) -> Result<ExitCode, Error> {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
         Err(e) => Err(Error::Message(e.to_string())),
+    }
+}
+
+fn run_set_client_id(args: &[String]) -> Result<ExitCode, Error> {
+    let id = args.first().map(|a| a.trim()).unwrap_or("");
+    if args.len() != 1 || id.is_empty() {
+        return Err(Error::Message("usage: stl set-client-id ID".into()));
+    }
+    let mut cfg = config::load();
+    cfg.client_id = id.to_string();
+    config::save(&cfg).map_err(Error::Message)?;
+    println!("Client ID saved in {}", config::display_dir());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_login(args: &[String], cancel: Arc<AtomicBool>) -> Result<ExitCode, Error> {
+    let mut client_id = String::new();
+    let mut redirect = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline) = match args[i].split_once('=') {
+            Some((f, v)) if f.starts_with('-') => (f, Some(v.to_string())),
+            _ => (args[i].as_str(), None),
+        };
+        match flag {
+            "-client-id" | "--client-id" => client_id = value(args, &mut i, inline)?,
+            "-redirect-uri" | "--redirect-uri" => redirect = value(args, &mut i, inline)?,
+            "-h" | "-help" | "--help" => {
+                return print(&format!(
+                    "Usage: stl login [-client-id ID] [-redirect-uri URI]\n\n\
+                     Redirect URI for the Spotify app: {}\n",
+                    config::DEFAULT_REDIRECT_URI
+                ))
+            }
+            other => return Err(Error::Message(format!("unknown flag {other:?}"))),
+        }
+        i += 1;
+    }
+
+    let mut cfg = config::load();
+    let id = live::resolve_client_id(&cfg, &client_id);
+    if id.is_empty() {
+        return Err(Error::Message(format!(
+            "no Spotify client ID known\n\n\
+             1. Create an app at https://developer.spotify.com/dashboard\n\
+             2. Add the redirect URI {} to the app's Settings → Redirect URIs\n\
+             3. Run: stl set-client-id YOUR_CLIENT_ID  (or set SPOTIFY_CLIENT_ID)",
+            cfg.redirect_uri
+        )));
+    }
+    let mut dirty = false;
+    if !client_id.is_empty() {
+        cfg.client_id = client_id;
+        dirty = true;
+    }
+    if !redirect.is_empty() {
+        cfg.redirect_uri = redirect;
+        dirty = true;
+    }
+    if dirty {
+        config::save(&cfg).map_err(Error::Message)?;
+    }
+
+    let mut client = spotify::Client::new(id, cfg.redirect_uri.clone());
+    let token = client.login(cancel).map_err(Error::Message)?;
+    config::save_token(&token).map_err(Error::Message)?;
+    println!("Logged in. Token saved in {}", config::display_dir());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn value(args: &[String], i: &mut usize, inline: Option<String>) -> Result<String, Error> {
+    if let Some(v) = inline {
+        return Ok(v);
+    }
+    match args.get(*i + 1) {
+        Some(v) => {
+            *i += 1;
+            Ok(v.clone())
+        }
+        None => Err(Error::Message(format!(
+            "flag {} needs a value",
+            args[*i]
+        ))),
     }
 }
 
@@ -124,22 +240,6 @@ fn run_lyrics(args: &[String]) -> Result<ExitCode, Error> {
 
     let res = Client::new().fetch(&artist, &title, &album, duration_ms)?;
     write_out(render(&res, timestamps).as_bytes())
-}
-
-fn value(args: &[String], i: &mut usize, inline: Option<String>) -> Result<String, Error> {
-    if let Some(v) = inline {
-        return Ok(v);
-    }
-    match args.get(*i + 1) {
-        Some(v) => {
-            *i += 1;
-            Ok(v.clone())
-        }
-        None => Err(Error::Message(format!(
-            "flag {} needs a value\n\n{LYRICS_USAGE}",
-            args[*i]
-        ))),
-    }
 }
 
 fn render(res: &lyrics::Lyrics, timestamps: bool) -> String {
@@ -245,10 +345,19 @@ mod tests {
             ..Default::default()
         };
         // A timestamped line without text is a gap, not an entry.
-        assert_eq!(res.lines(), vec![
-            Line { time: 1_000, text: "a".into() },
-            Line { time: 3_000, text: "b".into() },
-        ]);
+        assert_eq!(
+            res.lines(),
+            vec![
+                Line {
+                    time: 1_000,
+                    text: "a".into()
+                },
+                Line {
+                    time: 3_000,
+                    text: "b".into()
+                },
+            ]
+        );
         assert_eq!(render(&res, false), "a\nb\n");
     }
 }

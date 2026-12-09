@@ -1,16 +1,21 @@
 //! LRCLIB client: look a track up by name and fall back to search.
 
 use std::fmt;
-use std::io::Read;
-use std::time::Duration;
 
 use serde::Deserialize;
 
 use super::lrc::{self, Line};
+use crate::http;
 
-pub const USER_AGENT: &str =
-    "stl/0.2 (https://github.com/PersOS-Projects/spotify-terminal-lyrics)";
 pub const DEFAULT_BASE: &str = "https://lrclib.net/api";
+
+/// User agent sent to LRCLIB.
+pub fn user_agent() -> String {
+    format!(
+        "stl/{} (https://github.com/PersOS-Projects/spotify-terminal-lyrics)",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 
 /// Error returned by [`Client::fetch`].
 #[derive(Debug)]
@@ -96,16 +101,12 @@ impl Client {
     /// A client pointed at another API base, for tests and mirrors.
     pub fn with_base(base: impl Into<String>) -> Self {
         let base = base.into();
-        let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(20));
-        if !is_loopback(&base) {
-            if let Some(proxy) = proxy_from_env() {
-                builder = builder.proxy(proxy);
-            }
-        }
-        Self {
-            base,
-            agent: builder.build(),
-        }
+        let agent = if http::is_loopback(&base) {
+            http::direct_agent(20)
+        } else {
+            http::agent(20)
+        };
+        Self { base, agent }
     }
 
     /// Looks up lyrics for a track, preferring time-synced ones. `album` may be
@@ -136,7 +137,7 @@ impl Client {
         }
 
         let mut get_err = None;
-        match self.get(&format!("{}/get?{}", self.base, encode(&q))) {
+        match self.get(&format!("{}/get?{}", self.base, pairs(&q))) {
             Err(e) => get_err = Some(e),
             Ok(res) => {
                 if let Some(r) = best_of(&res, title, artist, duration_ms) {
@@ -154,7 +155,7 @@ impl Client {
         }
         sq.push(("track_name", title.to_string()));
 
-        let res = match self.get(&format!("{}/search?{}", self.base, encode(&sq))) {
+        let res = match self.get(&format!("{}/search?{}", self.base, pairs(&sq))) {
             Ok(res) => res,
             Err(e) => {
                 return Err(match get_err {
@@ -175,7 +176,7 @@ impl Client {
         let resp = match self
             .agent
             .get(url)
-            .set("User-Agent", USER_AGENT)
+            .set("User-Agent", &user_agent())
             .set("Accept", "application/json")
             .call()
         {
@@ -187,11 +188,7 @@ impl Client {
             Err(e) => return Err(message(e)),
         };
 
-        let mut body = String::new();
-        resp.into_reader()
-            .take(8 << 20)
-            .read_to_string(&mut body)
-            .map_err(message)?;
+        let body = http::read_body(resp, 8 << 20).map_err(message)?;
         if body.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -206,29 +203,9 @@ impl Client {
     }
 }
 
-/// True for a base URL on the local machine, which must never go through a
-/// proxy.
-fn is_loopback(base: &str) -> bool {
-    let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
-    let host = rest.split(['/', ':', '?']).next().unwrap_or("");
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host == "localhost" || host == "::1" || host.starts_with("127.")
-}
-
-/// The proxy from `HTTPS_PROXY`/`ALL_PROXY` (and lowercase variants), if set.
-fn proxy_from_env() -> Option<ureq::Proxy> {
-    for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if value.is_empty() {
-                continue;
-            }
-            if let Ok(proxy) = ureq::Proxy::new(value) {
-                return Some(proxy);
-            }
-        }
-    }
-    None
+fn pairs(q: &[(&str, String)]) -> String {
+    let params: Vec<(&str, &str)> = q.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    http::urlencode(&params)
 }
 
 /// Picks the result closest in duration that matches title and artist,
@@ -284,93 +261,13 @@ fn to_lyrics(r: &Track) -> Lyrics {
     }
 }
 
-/// Percent-encodes query parameters; spaces become `%20`.
-fn encode(params: &[(&str, String)]) -> String {
-    let mut out = String::new();
-    for (k, v) in params {
-        if !out.is_empty() {
-            out.push('&');
-        }
-        out.push_str(&escape(k));
-        out.push('=');
-        out.push_str(&escape(v));
-    }
-    out
-}
-
-fn escape(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => {
-                out.push('%');
-                out.push(HEX[(b >> 4) as usize] as char);
-                out.push(HEX[(b & 0xf) as usize] as char);
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
-    use std::net::TcpListener;
-    use std::thread;
-
-    /// Runs a one-endpoint HTTP stub on localhost and returns its base URL.
-    fn stub<F>(handler: F) -> String
-    where
-        F: Fn(&str) -> (u16, String) + Send + 'static,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = match stream {
-                    Ok(s) => s,
-                    Err(_) => break,
-                };
-                let mut head = Vec::new();
-                let mut buf = [0u8; 1024];
-                loop {
-                    match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            head.extend_from_slice(&buf[..n]);
-                            if head.windows(4).any(|w| w == b"\r\n\r\n") {
-                                break;
-                            }
-                        }
-                    }
-                }
-                let head = String::from_utf8_lossy(&head).to_string();
-                let target = head
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("/")
-                    .to_string();
-                let (status, body) = handler(&target);
-                let reason = if status == 200 { "OK" } else { "Not Found" };
-                let resp = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-        format!("http://{addr}")
-    }
 
     #[test]
     fn fetch_uses_get_endpoint() {
-        let base = stub(|target| {
+        let base = crate::testserver::serve(|target| {
             assert!(target.starts_with("/get?"), "path = {target:?}");
             assert!(target.contains("track_name=Song"), "query = {target:?}");
             assert!(target.contains("duration=201"), "query = {target:?}");
@@ -395,7 +292,7 @@ mod tests {
 
     #[test]
     fn fetch_falls_back_to_search() {
-        let base = stub(|target| {
+        let base = crate::testserver::serve(|target| {
             if target.starts_with("/get") {
                 (404, r#"{"code":404,"name":"NotFoundException"}"#.to_string())
             } else {
@@ -419,7 +316,7 @@ mod tests {
 
     #[test]
     fn fetch_reports_not_found() {
-        let base = stub(|_| (404, "{}".to_string()));
+        let base = crate::testserver::serve(|_| (404, "{}".to_string()));
         let err = Client::with_base(base)
             .fetch("Nobody", "Nothing", "", 0)
             .unwrap_err();

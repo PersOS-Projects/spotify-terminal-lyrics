@@ -1,15 +1,23 @@
 [package]
 name = "stl"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Print time-synced lyrics from LRCLIB in the terminal"
+description = "Live lyrics for the track playing on Spotify, in your terminal"
 license = "GPL-3.0-only"
 repository = "https://github.com/PersOS-Projects/spotify-terminal-lyrics"
 
 [dependencies]
+base64 = "0.22"
+ctrlc = "3"
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+terminal_size = "0.4"
 ureq = "2.12"
+
+[target.'cfg(windows)'.dependencies]
+enable-ansi-support = "0.2"
 
 [profile.release]
 lto = true

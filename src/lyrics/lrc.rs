@@ -76,6 +76,20 @@ fn parse_stamp(s: &str) -> Option<i64> {
     Some(mins * 60_000 + nanos / 1_000_000)
 }
 
+/// Returns the index of the line active at `t` milliseconds, or `None` when
+/// `t` is before the first line.
+pub fn current_index(lines: &[Line], t: i64) -> Option<usize> {
+    let mut idx = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.time <= t {
+            idx = Some(i);
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
 /// Turns plain (untimed) lyrics into lines, keeping single blank lines that
 /// separate paragraphs.
 pub fn plain_lines(plain: &str) -> Vec<String> {
@@ -165,6 +179,15 @@ mod tests {
         assert_eq!(format_clock(59_000), "0:59");
         assert_eq!(format_clock(125_000), "2:05");
         assert_eq!(format_clock(123 * 60_000), "123:00");
+    }
+
+    #[test]
+    fn current_index_tracks_time() {
+        let lines = parse_lrc("[00:10.00] a\n[00:20.00] b\n[00:30.00] c");
+        assert_eq!(current_index(&lines, 5_000), None);
+        assert_eq!(current_index(&lines, 10_000), Some(0));
+        assert_eq!(current_index(&lines, 25_000), Some(1));
+        assert_eq!(current_index(&lines, 99_000), Some(2));
     }
 
     #[test]
