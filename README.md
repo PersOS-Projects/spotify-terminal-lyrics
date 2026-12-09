@@ -1,137 +1,113 @@
 # spotify-terminal-lyrics
 
-`stl` shows the lyrics of the track you are playing on Spotify, live in your
-terminal. The current line is highlighted and follows the song as it plays;
-change tracks and the lyrics follow. Works on Linux and Windows (and macOS),
-and ships as a single static binary with no runtime dependencies.
+`stl` prints the lyrics of any track in your terminal, time-synced when LRCLIB
+has timings for it. It is a small Rust rewrite of the earlier Spotify live-view
+tool, kept to lyrics only: no login, no Spotify account, no client ID.
 
-```
-Come as You Are — Nirvana
-█████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ► 0:41 / 3:39
+Lyrics come from [LRCLIB](https://lrclib.net), a free, community-run lyrics
+database.
 
-  Come as you are, as you were
-  As I want you to be
-▶ As a friend, as a friend
-  As an old enemy
-  Take your time, hurry up
-```
+## Install
 
-Lyrics come from [LRCLIB](https://lrclib.net), a free community lyrics
-database with time-synced (LRC) lyrics.
+### Prebuilt binaries
 
-## Setup
+Download from the [releases page](https://github.com/PersOS-Projects/spotify-terminal-lyrics/releases):
 
-1. Build the binary (or grab one from `build/`):
-
-   ```sh
-   go build -trimpath -o stl .
-   ```
-
-2. Create a Spotify app at <https://developer.spotify.com/dashboard>:
-   - Any name and description.
-   - Under **Settings → Redirect URIs** add exactly
-     `http://127.0.0.1:8888/callback`.
-   - Copy the **Client ID** (no client secret is needed).
-
-3. Save the client ID and log in:
-
-   ```sh
-   ./stl set-client-id YOUR_CLIENT_ID
-   ./stl login
-   ```
-
-   `login` opens your browser; approve access and return to the terminal.
-   The token is saved and refreshed automatically from then on.
-
-4. Play something on Spotify and run:
-
-   ```sh
-   ./stl
-   ```
-
-   Press `Ctrl+C` to quit.
-
-The client ID can also come from the `SPOTIFY_CLIENT_ID` environment variable
-instead of the saved config.
-
-## Commands
-
-| Command | What it does |
+| Platform | Archive |
 | --- | --- |
-| `stl` / `stl watch` | Live lyrics for the currently playing track |
-| `stl lyrics -a ARTIST -t TITLE` | Print lyrics for any track (no Spotify login) |
-| `stl login` | Authorize with Spotify |
-| `stl logout` | Delete the saved token |
-| `stl set-client-id ID` | Save your Spotify app client ID |
-| `stl version` | Print the version |
+| Linux x86-64 | `stl-linux-amd64.tar.gz` (extract, run `./stl`) |
+| Windows x86-64 | `stl-windows-amd64.zip` (extract, run `stl.exe`) |
 
-Useful `lyrics` flags:
+On Linux, `tar -xzf stl-linux-amd64.tar.gz && sudo mv stl /usr/local/bin/`
+puts it on your PATH.
 
-```sh
-stl lyrics -a "Nirvana" -t "Come as You Are"                # plain
-stl lyrics -a "Nirvana" -t "Come as You Are" -timestamps    # [m:ss] timed
-stl lyrics -a "Daft Punk" -t "Get Lucky" -album "Random Access Memories" -duration 6:09
-```
+### From source
 
-The album and duration hints improve matching when several versions of a
-track exist.
-
-## Building for Windows
-
-Cross-compile from Linux/macOS:
+Needs Rust 1.74 or newer:
 
 ```sh
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o stl.exe .
+cargo build --release
+# binary at target/release/stl
 ```
 
-Run `stl.exe` in Windows Terminal (or any console with virtual terminal
-support, which `stl` enables itself on Windows 10+). On the same machine:
+## Usage
 
 ```sh
-go build -o stl.exe .
+stl lyrics -a ARTIST -t TITLE
 ```
 
-## Settings and files
+Example:
 
-Everything lives in the user config directory:
+```sh
+$ stl lyrics -a Nirvana -t "Come as You Are" -duration 3:39
+Come as you are, as you were
+As I want you to be
+As a friend, as a friend
+As an old enemy
+...
+```
 
-- Linux: `~/.config/spotify-terminal-lyrics/`
-- Windows: `%AppData%\spotify-terminal-lyrics\`
-- macOS: `~/Library/Application Support/spotify-terminal-lyrics/`
+Show the timestamps of synced lyrics:
 
-`config.json` holds the client ID and redirect URI; `token.json` holds the
-Spotify token. Override the directory with `STL_CONFIG_DIR`.
+```sh
+$ stl lyrics -a Nirvana -t "Come as You Are" -timestamps
+[0:17] Come as you are, as you were
+[0:22] As I want you to be
+...
+```
 
-Terminal size is detected automatically; `COLUMNS` and `LINES` are used when
-it cannot be. Set `NO_COLOR=1` to turn off colors.
+### Flags
 
-## Troubleshooting
+| Flag | Meaning |
+| --- | --- |
+| `-a`, `-artist` | Artist name (required) |
+| `-t`, `-title` | Track title (required) |
+| `-album` | Album name; improves matching and avoids wrong versions |
+| `-duration` | Track length as `3:45` or `225` seconds; picks the right version |
+| `-timestamps` | Show `[m:ss]` before each synced line |
+| `-h`, `-help` | Help for the lyrics command |
 
-- **"stdout is not a terminal"** — the live view needs a real terminal; use
-  `stl lyrics` when piping output.
-- **"no Spotify client ID known"** — run `stl set-client-id YOUR_CLIENT_ID`.
-- **Login page says INVALID_CLIENT: Invalid redirect URI** — the redirect URI
-  in your Spotify app must match `http://127.0.0.1:8888/callback` exactly,
-  or pass the one you registered with `stl login -redirect-uri ...`.
-- **Nothing plays / no error** — make sure Spotify is playing on some device
-  and that your account can use the Web API (apps created since November
-  2024 need the listener to have Premium).
-- **No lyrics found** — LRCLIB is community-maintained; obscure tracks,
-  covers and brand-new releases may be missing. Run
-  `stl lyrics -a "..." -t "..."` to check the match.
+`stl version` prints the version, `stl help` the top-level help. A title and
+artist may also be given positionally: `stl lyrics "Come as You Are" Nirvana`.
+
+### How it looks up lyrics
+
+1. `GET /api/get` with the exact title, artist, album and duration; the result
+   that matches your title and artist and is closest in length wins.
+2. If that misses, `GET /api/search` runs the same match against the search
+   results.
+3. Time-synced lyrics are preferred; plain lyrics are used when the track has
+   no timings, and instrumental tracks print `♪ instrumental ♪`.
+
+Behind a corporate proxy, `HTTPS_PROXY` / `ALL_PROXY` are honoured.
+
+Piping into another program is safe: `stl lyrics ... | head` exits quietly when
+the reader closes the pipe.
 
 ## Development
 
 ```sh
-go test ./...
-go vet ./...
+cargo test        # unit tests: LRC parsing, matching, CLI rendering
+cargo build       # debug binary
 ```
 
-Layout: `main.go` (CLI and live view loop), `internal/spotify` (OAuth PKCE and
-currently-playing API), `internal/lyrics` (LRCLIB client and LRC parser),
-`internal/ui` (ANSI rendering and terminal size), `internal/config` (settings
-and token storage).
+The tests run against a local HTTP stub, so they need no network.
+
+### Cross-compiling a Windows build from Linux
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+This needs a mingw-w64 toolchain (`apt install gcc-mingw-w64-x86-64` on
+Debian/Ubuntu, or a Linux build of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw)
+with `libgcc.a`/`libgcc_eh.a` aliased to compiler-rt and libunwind).
+
+The previous Go implementation of the Spotify live view (`main.go`,
+`internal/`) is still in the tree for reference; it is not part of the Rust
+build.
 
 ## License
 
-GPL-3.0, see [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE).

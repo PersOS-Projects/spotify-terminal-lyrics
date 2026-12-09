@@ -1,7 +1,9 @@
 # Build output
+/target/
+/dist/
+/build/
 /stl
 /stl.exe
-/build/
 
 # Editor and OS noise
 .DS_Store
