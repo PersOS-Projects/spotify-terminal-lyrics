@@ -67,8 +67,11 @@ pub fn render(f: &Frame) -> String {
         out.push_str(&clip("Loading lyrics…", width));
         out.push_str("\r\n");
     } else if f.lyrics.is_empty() {
-        out.push_str(&clip("No lyrics found for this track.", width));
-        out.push_str("\r\n");
+        // A note explains the failure; do not claim the track has no lyrics.
+        if f.note.is_empty() {
+            out.push_str(&clip("No lyrics found for this track.", width));
+            out.push_str("\r\n");
+        }
     } else {
         write_lyrics(&mut out, f, body_height);
     }
@@ -237,5 +240,7 @@ mod tests {
             ..Default::default()
         };
         assert!(render(&noted).contains("spotify: boom"));
+        // The note already explains the failure; no "no lyrics" claim.
+        assert!(!render(&noted).contains("No lyrics found"));
     }
 }

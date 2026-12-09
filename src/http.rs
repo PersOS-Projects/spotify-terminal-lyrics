@@ -19,7 +19,8 @@ pub fn direct_agent(timeout_secs: u64) -> ureq::Agent {
         .build()
 }
 
-/// The proxy from `HTTPS_PROXY`/`ALL_PROXY` (and lowercase variants), if set.
+/// The proxy from `HTTPS_PROXY`/`ALL_PROXY` (and lowercase variants) or, on
+/// Windows, from the system proxy settings that VPN and proxy apps fill in.
 fn proxy_from_env() -> Option<ureq::Proxy> {
     for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(value) = std::env::var(key) {
@@ -32,7 +33,80 @@ fn proxy_from_env() -> Option<ureq::Proxy> {
             }
         }
     }
+    #[cfg(windows)]
+    if let Some(server) = system_proxy() {
+        if let Ok(proxy) = ureq::Proxy::new(&server) {
+            return Some(proxy);
+        }
+    }
     None
+}
+
+/// The proxy configured in Windows' Internet Settings.
+#[cfg(windows)]
+fn system_proxy() -> Option<String> {
+    use std::process::Command;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let enable = Command::new("reg")
+        .args(["query", key, "/v", "ProxyEnable"])
+        .output()
+        .ok()?;
+    if !proxy_enabled(&String::from_utf8_lossy(&enable.stdout)) {
+        return None;
+    }
+    let server = Command::new("reg")
+        .args(["query", key, "/v", "ProxyServer"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&server.stdout).to_string();
+    let value = text
+        .lines()
+        .find(|l| l.contains("ProxyServer"))?
+        .split("REG_SZ")
+        .nth(1)?
+        .trim()
+        .to_string();
+    parse_proxy_server(&value)
+}
+
+#[cfg(any(windows, test))]
+fn proxy_enabled(reg_output: &str) -> bool {
+    reg_output
+        .lines()
+        .any(|l| l.contains("ProxyEnable") && l.contains("0x1"))
+}
+
+/// Turns a `ProxyServer` value into a proxy URL. Windows stores it either as
+/// `host:port` or as `http=h:p;https=h:p`.
+#[cfg(any(windows, test))]
+fn parse_proxy_server(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let server = if value.contains('=') {
+        let mut http = None;
+        let mut https = None;
+        for part in value.split(';') {
+            if let Some(rest) = part.trim().strip_prefix("https=") {
+                https = Some(rest.to_string());
+            } else if let Some(rest) = part.trim().strip_prefix("http=") {
+                http = Some(rest.to_string());
+            }
+        }
+        https.or(http)?
+    } else {
+        value.to_string()
+    };
+    let server = server.trim().trim_end_matches('/').to_string();
+    if server.is_empty() {
+        return None;
+    }
+    if server.contains("://") {
+        Some(server)
+    } else {
+        Some(format!("http://{server}"))
+    }
 }
 
 /// True for a base URL on the local machine, which must never go through a
@@ -158,5 +232,30 @@ mod tests {
         assert!(is_loopback("http://localhost:3000"));
         assert!(is_loopback("http://[::1]:80"));
         assert!(!is_loopback("https://api.spotify.com/v1"));
+    }
+
+    #[test]
+    fn reads_the_windows_proxy_setting() {
+        assert!(proxy_enabled("    ProxyEnable    REG_DWORD    0x1\n"));
+        assert!(!proxy_enabled("    ProxyEnable    REG_DWORD    0x0\n"));
+        assert!(!proxy_enabled("ERROR: not found"));
+
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_proxy_server("https=proxy.local:8443").as_deref(),
+            Some("http://proxy.local:8443")
+        );
+        assert_eq!(
+            parse_proxy_server("127.0.0.1:10809").as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(
+            parse_proxy_server("socks5://127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        assert_eq!(parse_proxy_server("  "), None);
     }
 }
