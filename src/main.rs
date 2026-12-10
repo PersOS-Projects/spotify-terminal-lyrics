@@ -5,6 +5,7 @@ mod config;
 mod http;
 mod live;
 mod lyrics;
+mod rtl;
 mod spotify;
 mod ui;
 
@@ -249,16 +250,17 @@ fn render(res: &lyrics::Lyrics, timestamps: bool) -> String {
     let lines = res.lines();
     if !lines.is_empty() {
         for line in lines {
+            let text = rtl::visual_line(&line.text);
             if line.text.is_empty() {
                 out.push('\n');
             } else if timestamps {
                 out.push_str(&format!(
                     "[{}] {}\n",
                     lyrics::format_clock(line.time),
-                    line.text
+                    text
                 ));
             } else {
-                out.push_str(&line.text);
+                out.push_str(&text);
                 out.push('\n');
             }
         }
@@ -270,7 +272,7 @@ fn render(res: &lyrics::Lyrics, timestamps: bool) -> String {
     if !res.plain.trim().is_empty() {
         for line in lyrics::lrc::plain_lines(&res.plain) {
             for wrapped in lyrics::wrap(&line, 100) {
-                out.push_str(&wrapped);
+                out.push_str(&rtl::visual_line(&wrapped));
                 out.push('\n');
             }
         }

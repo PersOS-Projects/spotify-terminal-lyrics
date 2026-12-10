@@ -161,6 +161,9 @@ token. Set `STL_CONFIG_DIR` to use another directory.
   must be playing on an active device.
 - **Nothing plays** — make sure Spotify is playing somewhere (phone, desktop or
   web player) and not paused for long; `stl` polls every two seconds.
+- **Persian/Arabic text looks broken on Windows** — no: `stl` shapes and
+  reorders Arabic-script lyrics itself, so Persian lines read right-to-left even
+  in the classic console.
 - **Colours look wrong on Windows** — use Windows Terminal, or set `NO_COLOR=1`.
 
 ## Development

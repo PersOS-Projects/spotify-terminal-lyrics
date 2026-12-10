@@ -41,7 +41,7 @@ pub fn render(f: &Frame) -> String {
         title.push_str(" — ");
         title.push_str(&f.subtitle);
     }
-    styled(&mut out, f.color, BOLD, &clip(&title, width));
+    styled(&mut out, f.color, BOLD, &clip(&crate::rtl::visual_line(&title), width));
     out.push_str("\r\n");
 
     let state = if f.playing { "►" } else { "⏸" };
@@ -92,7 +92,7 @@ fn write_lyrics(out: &mut String, f: &Frame, body_height: usize) {
         start = n.saturating_sub(body_height);
     }
     for i in start..n.min(start + body_height) {
-        let text = clip(&f.lyrics[i].text, f.width.saturating_sub(3));
+        let text = clip(&crate::rtl::visual_line(&f.lyrics[i].text), f.width.saturating_sub(3));
         match f.current {
             Some(cur) if i == cur => styled(out, f.color, GREEN, &format!("▶ {text}")),
             Some(cur) if i < cur => styled(out, f.color, GRAY, &format!("  {text}")),
